@@ -1,0 +1,42 @@
+#!/bin/bash
+# Every tracked *.sops.yaml / *.sops.yml must be a file sops encrypted: sops metadata with an age
+# recipient and an encrypted MAC, and every value above it ENC[AES256_GCM,...]. A plaintext copy
+# committed by mistake fails here. Only the shape is checked; nothing is decrypted, so no key is
+# needed. Errors name file, line and key, never a value.
+#
+# KEPT IDENTICAL to the inline copy in .github/workflows/sops-encrypted.yml (only the `cd` line
+# differs); this repository's CI runs both and compares them.
+# REQUIRE_SOPS=true: fail when the repo tracks no sops file (a renamed/deleted secrets file must
+# not pass silently).
+cd "$(dirname "$0")/.." && git rev-parse --git-dir >/dev/null || exit 1
+status=0
+count=0
+key_re='[A-Za-z0-9_./-]+'
+enc_re='ENC\[AES256_GCM,data:[^],]+,[^]]*type:[a-z]+\]'
+parent_re="^[[:space:]]*(-[[:space:]]+)?${key_re}:[[:space:]]*\$"
+value_re="^[[:space:]]*(-[[:space:]]+)?(${key_re}:[[:space:]]+)?${enc_re}[[:space:]]*\$"
+keyname_re="^[[:space:]]*(-[[:space:]]+)?(${key_re}):"
+while IFS= read -r f; do
+  [ "$(basename "$f")" = .sops.yaml ] && continue # the creation rules, public by design
+  count=$((count + 1))
+  grep -q '^sops:' "$f" || { echo "::error file=$f::no sops metadata block: not encrypted by sops" >&2; status=1; continue; }
+  grep -Eq '^[[:space:]]+mac: ENC\[AES256_GCM,' "$f" || { echo "::error file=$f::no encrypted MAC in the sops block" >&2; status=1; }
+  grep -Eq '^[[:space:]]+(- )?recipient: age1' "$f" || { echo "::error file=$f::no age recipient in the sops block" >&2; status=1; }
+  n=0
+  while IFS= read -r l; do
+    n=$((n + 1))
+    [ "${l:0:5}" = "sops:" ] && break
+    [[ $l =~ ^[[:space:]]*(#.*)?$ ]] && continue
+    [[ $l =~ $parent_re || $l =~ $value_re ]] && continue
+    key="(list item)"
+    [[ $l =~ $keyname_re ]] && key="${BASH_REMATCH[2]}"
+    echo "::error file=$f,line=$n::key '$key' is not a sops-encrypted value: plain text?" >&2
+    status=1
+  done <"$f"
+done < <(git ls-files '*.sops.yaml' '*.sops.yml')
+if [ "${REQUIRE_SOPS:-false}" = true ] && [ "$count" = 0 ]; then
+  echo "::error::no *.sops.yaml tracked, but one is required (renamed or deleted?)" >&2
+  status=1
+fi
+[ $status = 0 ] && echo "sops files: encrypted ($count checked)."
+exit $status

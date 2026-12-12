@@ -1,0 +1,37 @@
+name: actions-lint
+
+# Lints workflows: actionlint (syntax, expressions, shellcheck on run blocks) and zizmor
+# (security: injection, unpinned actions, excessive permissions). Offline, no token.
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  actions-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Pinned release + sha256 written here: a swapped release asset fails the job.
+      - name: Install actionlint v1.7.12
+        run: |
+          set -euo pipefail
+          d="$(mktemp -d)"
+          curl -fsSL -o "$d/actionlint.tar.gz" \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $d/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "$d/actionlint.tar.gz" -C "$d" actionlint
+          sudo install -m 0755 "$d/actionlint" /usr/local/bin/actionlint
+
+      - name: actionlint
+        run: actionlint -color # no args: finds .github/workflows from the repo root
+
+      # --offline: no GitHub API calls, so no token. Medium and above fails the job.
+      - name: zizmor 1.33.1
+        run: pipx run --spec zizmor==1.33.1 zizmor --offline --min-severity medium .github/

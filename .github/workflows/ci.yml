@@ -1,0 +1,72 @@
+name: ci
+
+# This repository's own CI: each reusable workflow runs on this repository, and the sops script is
+# compared with its inline copy. Weekly as well, so a pinned tool download that stops working shows up
+# before a caller's CI does.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  terraform:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/terraform-check.yml
+    with:
+      roots: tests/terraform
+
+  sops:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/sops-encrypted.yml
+
+  # The standalone script, and the drift guard: the workflow's inline copy must match it (modulo
+  # comments and the cd line).
+  sops-script:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bin/check-sops-encrypted
+      - name: Inline copy matches script
+        run: |
+          strip() { sed 's/^ *//' | grep -vE '^#|^cd '; }
+          sed -n '/^        run: |$/,$p' .github/workflows/sops-encrypted.yml | tail -n +2 | strip > "$RUNNER_TEMP/inline"
+          strip < bin/check-sops-encrypted > "$RUNNER_TEMP/script"
+          diff "$RUNNER_TEMP/inline" "$RUNNER_TEMP/script"
+
+  gitleaks:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/gitleaks.yml
+
+  actions-lint:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/actions-lint.yml
+
+  shell:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # shellcheck comes with the ubuntu runner image.
+      - run: shellcheck --severity=style bin/*

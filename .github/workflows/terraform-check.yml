@@ -1,0 +1,91 @@
+name: terraform-check
+
+# fmt, init (no backend), validate and tflint for each Terraform root. No credentials: nothing
+# here can reach a state backend or a provider API.
+on:
+  workflow_call:
+    inputs:
+      roots:
+        description: >-
+          Whitespace-separated directories relative to the repo root. List root modules only: a
+          directory that declares configuration_aliases cannot be validated alone (terraform
+          validate fails with a missing provider configuration), so the caller does not list it.
+        type: string
+        required: true
+      terraform-version:
+        description: Terraform CLI version.
+        type: string
+        default: "1.15.6"
+      tflint:
+        description: Also run tflint (bundled terraform ruleset only, no plugin download).
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  terraform-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ inputs.terraform-version }}
+          terraform_wrapper: false
+
+      # Pinned release + sha256 written here: a swapped release asset fails the job.
+      - name: Install tflint v0.66.0
+        if: inputs.tflint
+        run: |
+          set -euo pipefail
+          d="$(mktemp -d)"
+          curl -fsSL -o "$d/tflint.zip" \
+            https://github.com/terraform-linters/tflint/releases/download/v0.66.0/tflint_linux_amd64.zip
+          echo "22be11cadc25cd02401e94c0ccc91aa63467debb8485c2a755d98f4c0a9d1e2e  $d/tflint.zip" | sha256sum -c -
+          unzip -q "$d/tflint.zip" -d "$d"
+          sudo install -m 0755 "$d/tflint" /usr/local/bin/tflint
+          tflint --version
+
+      - name: Check roots
+        env:
+          ROOTS: ${{ inputs.roots }}
+          RUN_TFLINT: ${{ inputs.tflint }}
+        run: |
+          set -uo pipefail
+          failed=""
+          # shellcheck disable=SC2086 # word splitting of the roots list is intended
+          for root in $ROOTS; do
+            echo "::group::$root"
+            ok=yes
+            case "$root" in /* | *..*) echo "::error::root '$root' must be relative to the repo root, without .."; ok=no ;; esac
+            [ -d "$root" ] || { echo "::error::root '$root' is not a directory"; ok=no; }
+            if [ "$ok" = yes ]; then
+              lock=()
+              # A root's lock file must not change in CI.
+              [ -f "$root/.terraform.lock.hcl" ] && lock=(-lockfile=readonly)
+              terraform fmt -check -recursive -diff "$root" || ok=no
+              terraform -chdir="$root" init -backend=false -input=false -no-color "${lock[@]}" || ok=no
+              # validate needs a successful init
+              if [ "$ok" = yes ]; then
+                terraform -chdir="$root" validate -no-color || ok=no
+              fi
+              if [ "$RUN_TFLINT" = true ]; then
+                tflint --chdir="$root" --no-color || ok=no
+              fi
+            fi
+            echo "::endgroup::"
+            if [ "$ok" = no ]; then
+              echo "::error::root '$root' failed"
+              failed="$failed $root"
+            fi
+          done
+          if [ -n "$failed" ]; then
+            echo "::error::failing roots:$failed"
+            exit 1
+          fi

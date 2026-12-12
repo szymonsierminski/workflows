@@ -1,0 +1,16 @@
+# The actions inside the workflows, pinned to commit SHAs: Dependabot moves the SHA and its comment,
+# weekly, a week after a release came out (versions pulled back right after publishing never reach a
+# PR). Security updates are not delayed. The tools the workflows download (gitleaks, actionlint,
+# tflint, zizmor) are pinned by version and checksum in the workflows and moved by hand.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns: ["*"]
